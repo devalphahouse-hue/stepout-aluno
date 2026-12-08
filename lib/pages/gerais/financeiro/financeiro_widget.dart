@@ -2,6 +2,8 @@ import '/auth/supabase_auth/auth_util.dart';
 import '/backend/api_requests/api_calls.dart';
 import '/componentes/sidebar/sidebar_widget.dart';
 import '/components/modal_pagamento_widget.dart';
+import '/custom_code/pending_payment_action.dart';
+import '/index.dart';
 import '/flutter_flow/flutter_flow_theme.dart';
 import '/flutter_flow/flutter_flow_util.dart';
 import '/flutter_flow/custom_functions.dart' as functions;
@@ -191,7 +193,8 @@ class _FinanceiroWidgetState extends State<FinanceiroWidget> {
                                   else
                                     _ChargesList(
                                       data: data,
-                                      isWide: isWide,
+                                      isWide: isWide && width >= 1200,
+                                      onPaymentReturn: _refreshPage,
                                     ),
                                   if (data.isNotEmpty) ...[
                                     const SizedBox(height: 16.0),
@@ -477,9 +480,10 @@ class _SearchBarState extends State<_SearchBar> {
 }
 
 class _ChargesList extends StatelessWidget {
-  const _ChargesList({required this.data, required this.isWide});
+  const _ChargesList({required this.data, required this.isWide, required this.onPaymentReturn});
   final List<dynamic> data;
   final bool isWide;
+  final Future<void> Function() onPaymentReturn;
 
   @override
   Widget build(BuildContext context) {
@@ -506,7 +510,7 @@ class _ChargesList extends StatelessWidget {
             final item = data[i];
             return Padding(
               padding: EdgeInsets.only(top: i == 0 ? 0.0 : 4.0),
-              child: _ChargeRow(item: item, isWide: isWide),
+              child: _ChargeRow(item: item, isWide: isWide, onPaymentReturn: onPaymentReturn),
             );
           }),
         ],
@@ -553,7 +557,7 @@ class _TableHeader extends StatelessWidget {
             flex: 2,
             child: Text('STATUS', style: cellStyle),
           ),
-          const SizedBox(width: 110.0),
+          const SizedBox(width: 208.0),
         ],
       ),
     );
@@ -561,9 +565,10 @@ class _TableHeader extends StatelessWidget {
 }
 
 class _ChargeRow extends StatefulWidget {
-  const _ChargeRow({required this.item, required this.isWide});
+  const _ChargeRow({required this.item, required this.isWide, required this.onPaymentReturn});
   final dynamic item;
   final bool isWide;
+  final Future<void> Function() onPaymentReturn;
 
   @override
   State<_ChargeRow> createState() => _ChargeRowState();
@@ -571,6 +576,26 @@ class _ChargeRow extends StatefulWidget {
 
 class _ChargeRowState extends State<_ChargeRow> {
   bool _hovered = false;
+  bool _openingPayment = false;
+
+  bool get _canPay =>
+      currentUserUid.isNotEmpty &&
+      getJsonField(widget.item, r'$.user_id')?.toString() == currentUserUid &&
+      (getJsonField(widget.item, r'$.id')?.toString().isNotEmpty ?? false) &&
+      canPayPendingCharge(_statusRaw(), getJsonField(widget.item, r'$.status_plat')?.toString());
+
+  Future<void> _pay() async {
+    if (_openingPayment || !_canPay) return;
+    _openingPayment = true;
+    try {
+      await context.pushNamed(CheckoutWidget.routeName, queryParameters: {
+        'idcobranca': getJsonField(widget.item, r'$.id').toString(),
+      });
+    } finally {
+      _openingPayment = false;
+      if (mounted) await widget.onPaymentReturn();
+    }
+  }
 
   void _open() async {
     await showDialog(
@@ -734,15 +759,18 @@ class _ChargeRowState extends State<_ChargeRow> {
           ),
         ),
         SizedBox(
-          width: 110.0,
+          width: 208.0,
           child: Align(
             alignment: Alignment.centerRight,
-            child: _PrimaryButton(
+            child: Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 8, children: [
+              if (_canPay) _PrimaryButton(label: 'Pagar', icon: Icons.arrow_forward_rounded, compact: true, onTap: _pay),
+              _PrimaryButton(
               label: 'Visualizar',
               icon: Icons.visibility_outlined,
               compact: true,
               onTap: _open,
             ),
+            ]),
           ),
         ),
       ],
@@ -817,6 +845,10 @@ class _ChargeRowState extends State<_ChargeRow> {
           ],
         ),
         const SizedBox(height: 12.0),
+        if (_canPay) ...[
+          SizedBox(width: double.infinity, child: _PrimaryButton(label: 'Pagar cobrança', icon: Icons.arrow_forward_rounded, onTap: _pay, block: true)),
+          const SizedBox(height: 8),
+        ],
         SizedBox(
           width: double.infinity,
           child: _PrimaryButton(
