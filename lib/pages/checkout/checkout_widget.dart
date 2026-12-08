@@ -37,11 +37,58 @@ class _CheckoutWidgetState extends State<CheckoutWidget> {
   late CheckoutModel _model;
 
   final scaffoldKey = GlobalKey<ScaffoldState>();
+  late final Future<List<CobrancasRow>> _checkoutData;
+
+  Future<List<CobrancasRow>> _loadCheckoutData() async {
+    final userId = SupaFlow.client.auth.currentUser?.id;
+    if (userId == null || widget.idcobranca == null) {
+      throw const FormatException('Entre na sua conta para pagar.');
+    }
+    final rows = await CobrancasTable().querySingleRow(
+      queryFn: (q) => q.eq('id', widget.idcobranca!).eq('user_id', userId),
+    );
+    if (rows.isEmpty || rows.first.tipoCobranca != 'aluno') {
+      throw const FormatException('Cobrança indisponível para esta conta.');
+    }
+    final invoice = rows.first;
+    final users = await UsersTable().querySingleRow(queryFn: (q) => q.eq('id', userId));
+    if (users.isEmpty) throw const FormatException('Cadastro indisponível.');
+    final buyer = users.first;
+    final franchises = await FranquiasTable().querySingleRow(
+      queryFn: (q) => q.eqOrNull('id', invoice.ifFranquia),
+    );
+    if (!mounted || SupaFlow.client.auth.currentUser?.id != userId) {
+      throw const FormatException('Entre novamente para continuar.');
+    }
+    FFAppState().updatePagamentoCobrancaStruct((state) => state
+      ..nome = buyer.nome
+      ..email = buyer.email
+      ..telefone = buyer.telefone
+      ..cpfAluno = buyer.cpf
+      ..cep = buyer.cep
+      ..endereco = buyer.endereco
+      ..bairro = buyer.bairro
+      ..cidade = buyer.cidade
+      ..numero = buyer.numero
+      ..uf = buyer.uf
+      ..plano = invoice.planoAluno
+      ..idFranquiaIndicou = invoice.indicacao
+      ..valor = invoice.valor
+      ..valorParcelas = invoice.valorParcelas
+      ..numParcelas = invoice.numParcelas
+      ..walletFranquiaAluno = franchises.firstOrNull?.walletId
+      ..status = invoice.statusCobranca
+      ..idpagamentoAsaas = invoice.idCobrancaAsaas
+      ..idClienteAsaas = ''
+      ..validadePlano = buyer.ativoAte);
+    return rows;
+  }
 
   @override
   void initState() {
     super.initState();
     _model = createModel(context, () => CheckoutModel());
+    _checkoutData = _loadCheckoutData();
 
     _model.textController1 ??= TextEditingController(
         text: FFAppState().pagamentoCobranca.pixCopiaCola);
@@ -133,12 +180,7 @@ class _CheckoutWidgetState extends State<CheckoutWidget> {
                           Align(
                             alignment: AlignmentDirectional(0.0, -1.0),
                             child: FutureBuilder<List<CobrancasRow>>(
-                              future: CobrancasTable().querySingleRow(
-                                queryFn: (q) => q.eqOrNull(
-                                  'id',
-                                  widget!.idcobranca,
-                                ),
-                              ),
+                              future: _checkoutData,
                               builder: (context, snapshot) {
                                 // Customize what your widget looks like when it's loading.
                                 if (snapshot.hasError) {
