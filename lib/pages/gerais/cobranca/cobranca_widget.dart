@@ -35,11 +35,49 @@ class _CobrancaWidgetState extends State<CobrancaWidget> {
   late CobrancaModel _model;
 
   final scaffoldKey = GlobalKey<ScaffoldState>();
+  bool _openingCheckout = false;
+  String? _checkoutError;
+
+  Future<void> _openCheckout(String access) async {
+    try {
+      final response = await SupaFlow.client.functions.invoke(
+        'enrollment-access',
+        body: {'invoice_id': widget.idcobranca, 'access': access},
+      );
+      if (response.status != 200 || response.data is! Map) {
+        throw StateError('Checkout access unavailable');
+      }
+      final data = response.data as Map;
+      await SupaFlow.client.auth.setSession(data['refresh_token'] as String);
+      if (!mounted) return;
+      // Remove the personal checkout token from the visible URL after exchange.
+      context.replaceNamed(
+        CobrancaWidget.routeName,
+        queryParameters: {'idcobranca': widget.idcobranca}.withoutNulls,
+      );
+      setState(() => _openingCheckout = false);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _openingCheckout = false;
+        _checkoutError =
+            'Não foi possível abrir esta cobrança. O link pode ter expirado. Solicite orientação à sua franquia.';
+      });
+    }
+  }
+
 
   @override
   void initState() {
     super.initState();
     _model = createModel(context, () => CobrancaModel());
+    final access = Uri.base.queryParameters['access'];
+    if (access != null && access.isNotEmpty) {
+      _openingCheckout = true;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _openCheckout(access),
+      );
+    }
 
     _model.textFieldNomeFocusNode ??= FocusNode();
 
@@ -125,13 +163,57 @@ class _CobrancaWidgetState extends State<CobrancaWidget> {
 
   @override
   Widget build(BuildContext context) {
+    if (_openingCheckout || _checkoutError != null) {
+      return Scaffold(
+        backgroundColor: FlutterFlowTheme.of(context).secondaryBackground,
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: _openingCheckout
+                ? const CircularProgressIndicator()
+                : Text(_checkoutError!, textAlign: TextAlign.center),
+          ),
+        ),
+      );
+    }
+    if (SupaFlow.client.auth.currentSession == null) {
+      return Scaffold(
+        backgroundColor: FlutterFlowTheme.of(context).secondaryBackground,
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                    'Entre com sua conta para consultar e pagar sua cobrança.',
+                    textAlign: TextAlign.center),
+                const SizedBox(height: 20),
+                ElevatedButton(
+                  onPressed: () {
+                    AppStateNotifier.instance.setRedirectLocationIfUnset(
+                      Uri(
+                              path: CobrancaWidget.routePath,
+                              queryParameters: {
+                                'idcobranca': widget.idcobranca,
+                              }.withoutNulls)
+                          .toString(),
+                    );
+                    context.goNamed(LoginWidget.routeName);
+                  },
+                  child: const Text('Entrar para pagar'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return FutureBuilder<List<CobrancasRow>>(
       future: (_model.requestCompleter ??= Completer<List<CobrancasRow>>()
             ..complete(CobrancasTable().querySingleRow(
-              queryFn: (q) => q.eqOrNull(
-                'id',
-                widget!.idcobranca,
-              ),
+              queryFn: (q) => q.eqOrNull('id', widget.idcobranca)
+                  .eqOrNull('user_id', SupaFlow.client.auth.currentUser?.id),
             )))
           .future,
       builder: (context, snapshot) {
@@ -162,6 +244,18 @@ class _CobrancaWidgetState extends State<CobrancaWidget> {
           );
         }
         List<CobrancasRow> cobrancaCobrancasRowList = snapshot.data!;
+        if (cobrancaCobrancasRowList.isEmpty) {
+          return Scaffold(
+            backgroundColor: FlutterFlowTheme.of(context).secondaryBackground,
+            body: const Center(
+                child: Padding(
+              padding: EdgeInsets.all(32),
+              child: Text(
+                  'Cobrança indisponível para esta conta. Confira se entrou com o e-mail que recebeu a cobrança.',
+                  textAlign: TextAlign.center),
+            )),
+          );
+        }
 
         final cobrancaCobrancasRow = cobrancaCobrancasRowList.isNotEmpty
             ? cobrancaCobrancasRowList.first

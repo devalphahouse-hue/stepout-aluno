@@ -86,6 +86,13 @@ class _LoginWidgetState extends State<LoginWidget> {
 
         if (!context.mounted) return;
         if (_model.fraquiaativa?.firstOrNull?.statusFranquia == true) {
+          final navigation = AppStateNotifier.instance;
+          if (navigation.hasRedirect()) {
+            final destination = navigation.getRedirectLocation();
+            navigation.clearRedirectLocation();
+            context.go(destination);
+            return;
+          }
           context.pushNamedAuth(
             DashboardWidget.routeName,
             context.mounted,
