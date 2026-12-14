@@ -29,8 +29,59 @@ class _FinanceiroWidgetState extends State<FinanceiroWidget> {
   late FinanceiroModel _model;
   final scaffoldKey = GlobalKey<ScaffoldState>();
 
+  String _statusFilter = 'Todos';
   int _currentPage = 1;
   int _perPage = 10;
+
+  Future<ApiCallResponse> _loadCharges() async {
+    Future<ApiCallResponse> page(int number, int size) =>
+        SupabaseGroup.filtroCobrancaCall.call(
+          pTipoCobranca: 'aluno',
+          pSearch: _model.textController.text,
+          pUserId: currentUserUid,
+          pPage: number,
+          pPerPage: size,
+          token: currentJwtToken,
+        );
+    if (_statusFilter == 'Todos') return page(_currentPage, _perPage);
+    final rows = <dynamic>[];
+    ApiCallResponse? last;
+    var number = 1;
+    var pages = 1;
+    do {
+      last = await page(number, 100);
+      if (!last.succeeded || last.jsonBody is! Map)
+        throw StateError('Não foi possível carregar as cobranças.');
+      final body = last.jsonBody as Map;
+      rows.addAll((body['data'] as List?) ?? []);
+      pages = (body['totalPages'] as num?)?.toInt() ?? 1;
+      number++;
+    } while (number <= pages);
+    final filtered = rows.where((row) {
+      final platform = (row['status_plat'] ?? '').toString().toUpperCase();
+      final label =
+          functions.cobrancaStatusLabel(row['status_cobranca']?.toString());
+      final cancelled =
+          ['CANCELADA', 'CANCELADO', 'CANCELLED'].contains(platform) ||
+              label == 'Cancelada';
+      final paid = !cancelled && label == 'Paga';
+      return _statusFilter == 'Cancelados'
+          ? cancelled
+          : _statusFilter == 'Pagos'
+              ? paid
+              : !cancelled && !paid;
+    }).toList();
+    final start = ((_currentPage - 1) * _perPage).clamp(0, filtered.length);
+    return ApiCallResponse({
+      'data': filtered.skip(start).take(_perPage).toList(),
+      'total': filtered.length,
+      'totalPages': (filtered.length / _perPage).ceil(),
+      'totalValor': filtered.fold<double>(
+          0,
+          (sum, row) =>
+              sum + (num.tryParse('${row['valor']}')?.toDouble() ?? 0)),
+    }, last.headers, last.statusCode);
+  }
 
   Future<void> _refreshPage() async {
     safeSetState(() {
@@ -116,125 +167,146 @@ class _FinanceiroWidgetState extends State<FinanceiroWidget> {
                       responsivePadding(context) + 24.0,
                     ),
                     child: FutureBuilder<ApiCallResponse>(
-                          future: _model.financeiro(
-                            requestFn: () =>
-                                SupabaseGroup.filtroCobrancaCall.call(
-                              pTipoCobranca: 'aluno',
-                              pSearch: _model.textController.text,
-                              pUserId: currentUserUid,
-                              pPage: _currentPage,
-                              pPerPage: _perPage,
-                              token: currentJwtToken,
-                            ),
-                          ).then((result) {
-                            _model.apiRequestCompleted = true;
-                            return result;
-                          }),
-                          builder: (context, snapshot) {
-                            if (snapshot.hasError) {
-                              return _buildHeader(
-                                context: context,
-                                isCompact: isCompact,
-                                count: 0,
-                                totalLabel: 'R\$ 0,00',
-                                child: const _ErrorState(),
-                              );
-                            }
-                            if (!snapshot.hasData) {
-                              return _buildHeader(
-                                context: context,
-                                isCompact: isCompact,
-                                count: null,
-                                totalLabel: '—',
-                                child: const _LoadingState(),
-                              );
-                            }
+                      future: _model
+                          .financeiro(
+                        requestFn: _loadCharges,
+                      )
+                          .then((result) {
+                        _model.apiRequestCompleted = true;
+                        return result;
+                      }),
+                      builder: (context, snapshot) {
+                        if (snapshot.hasError) {
+                          return _buildHeader(
+                            context: context,
+                            isCompact: isCompact,
+                            count: 0,
+                            totalLabel: 'R\$ 0,00',
+                            child: const _ErrorState(),
+                          );
+                        }
+                        if (!snapshot.hasData) {
+                          return _buildHeader(
+                            context: context,
+                            isCompact: isCompact,
+                            count: null,
+                            totalLabel: '—',
+                            child: const _LoadingState(),
+                          );
+                        }
 
-                            final body = snapshot.data!.jsonBody;
-                            final data = (body is Map && body['data'] is List)
-                                ? (body['data'] as List<dynamic>)
-                                : <dynamic>[];
-                            final totalCount = (body is Map
-                                        ? (body['total'] as num?)
-                                        : null)
+                        final body = snapshot.data!.jsonBody;
+                        final data = (body is Map && body['data'] is List)
+                            ? (body['data'] as List<dynamic>)
+                            : <dynamic>[];
+                        final totalCount =
+                            (body is Map ? (body['total'] as num?) : null)
                                     ?.toInt() ??
                                 0;
-                            final totalPages = (body is Map
-                                        ? (body['totalPages'] as num?)
-                                        : null)
+                        final totalPages =
+                            (body is Map ? (body['totalPages'] as num?) : null)
                                     ?.toInt() ??
                                 0;
-                            final totalLabel = functions.formatCurrencyBr(
-                                body is Map ? body['totalValor'] : 0);
+                        final totalLabel = functions.formatCurrencyBr(
+                            body is Map ? body['totalValor'] : 0);
 
-                            return _buildHeader(
-                              context: context,
-                              isCompact: isCompact,
-                              count: totalCount,
-                              totalLabel: totalLabel,
-                              child: Column(
-                                crossAxisAlignment:
-                                    CrossAxisAlignment.stretch,
-                                children: [
-                                  const SizedBox(height: 20.0),
-                                  _SearchBar(
-                                    controller: _model.textController!,
-                                    focusNode: _model.textFieldFocusNode!,
-                                    onSearch: _runSearch,
-                                    onClear: _clearSearch,
-                                  ),
-                                  const SizedBox(height: 20.0),
-                                  if (data.isEmpty)
-                                    _EmptyState(
-                                      hasFilter: _model
-                                              .textController.text.isNotEmpty,
-                                      onClearFilter: _clearSearch,
-                                    )
-                                  else
-                                    _ChargesList(
-                                      data: data,
-                                      isWide: isWide && width >= 1200,
-                                      onPaymentReturn: _refreshPage,
-                                    ),
-                                  if (data.isNotEmpty) ...[
-                                    const SizedBox(height: 16.0),
-                                    _Pagination(
-                                      currentPage: _currentPage,
-                                      totalPages:
-                                          totalPages == 0 ? 1 : totalPages,
-                                      perPage: _perPage,
-                                      onPrev: () async {
-                                        if (_currentPage > 1) {
-                                          safeSetState(
-                                              () => _currentPage--);
-                                          await _refreshPage();
-                                        }
-                                      },
-                                      onNext: () async {
-                                        if (_currentPage < totalPages) {
-                                          safeSetState(
-                                              () => _currentPage++);
-                                          await _refreshPage();
-                                        }
-                                      },
-                                      onPerPageChanged: (v) async {
-                                        if (v == null) return;
-                                        safeSetState(() {
-                                          _perPage = v;
-                                          _currentPage = 1;
-                                        });
-                                        await _refreshPage();
-                                      },
-                                    ),
-                                  ],
-                                ],
+                        return _buildHeader(
+                          context: context,
+                          isCompact: isCompact,
+                          count: totalCount,
+                          totalLabel: totalLabel,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const SizedBox(height: 20.0),
+                              _SearchBar(
+                                controller: _model.textController!,
+                                focusNode: _model.textFieldFocusNode!,
+                                onSearch: _runSearch,
+                                onClear: _clearSearch,
                               ),
-                            );
-                          },
-                        ),
-                      ),
+                              const SizedBox(height: 20.0),
+                              Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    'Todos',
+                                    'Pendentes',
+                                    'Pagos',
+                                    'Cancelados'
+                                  ]
+                                      .map((filter) => ChoiceChip(
+                                            label: Text(filter),
+                                            selected: _statusFilter == filter,
+                                            selectedColor: theme.primary
+                                                .withValues(alpha: 0.12),
+                                            labelStyle: theme.bodySmall
+                                                .copyWith(
+                                                    color:
+                                                        _statusFilter == filter
+                                                            ? theme.primary
+                                                            : theme
+                                                                .secondaryText,
+                                                    fontWeight:
+                                                        FontWeight.w600),
+                                            onSelected: (_) async {
+                                              safeSetState(() {
+                                                _statusFilter = filter;
+                                                _currentPage = 1;
+                                              });
+                                              await _refreshPage();
+                                            },
+                                          ))
+                                      .toList()),
+                              const SizedBox(height: 16),
+                              if (data.isEmpty)
+                                _EmptyState(
+                                  hasFilter:
+                                      _model.textController.text.isNotEmpty,
+                                  onClearFilter: _clearSearch,
+                                )
+                              else
+                                _ChargesList(
+                                  data: data,
+                                  isWide: isWide && width >= 1200,
+                                  onPaymentReturn: _refreshPage,
+                                ),
+                              if (data.isNotEmpty) ...[
+                                const SizedBox(height: 16.0),
+                                _Pagination(
+                                  currentPage: _currentPage,
+                                  totalPages: totalPages == 0 ? 1 : totalPages,
+                                  perPage: _perPage,
+                                  onPrev: () async {
+                                    if (_currentPage > 1) {
+                                      safeSetState(() => _currentPage--);
+                                      await _refreshPage();
+                                    }
+                                  },
+                                  onNext: () async {
+                                    if (_currentPage < totalPages) {
+                                      safeSetState(() => _currentPage++);
+                                      await _refreshPage();
+                                    }
+                                  },
+                                  onPerPageChanged: (v) async {
+                                    if (v == null) return;
+                                    safeSetState(() {
+                                      _perPage = v;
+                                      _currentPage = 1;
+                                    });
+                                    await _refreshPage();
+                                  },
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
                     ),
                   ),
+                ),
+              ),
             ],
           ),
         ),
@@ -424,14 +496,13 @@ class _SearchBarState extends State<_SearchBar> {
         borderRadius: BorderRadius.circular(16.0),
         border: Border.all(color: theme.alternate),
       ),
-      padding:
-          const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+      padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
       child: Row(
         children: [
           Padding(
             padding: const EdgeInsets.only(left: 4.0, right: 8.0),
-            child:
-                Icon(Icons.search_rounded, size: 22.0, color: theme.secondaryText),
+            child: Icon(Icons.search_rounded,
+                size: 22.0, color: theme.secondaryText),
           ),
           Expanded(
             child: TextField(
@@ -447,8 +518,7 @@ class _SearchBarState extends State<_SearchBar> {
               ),
               decoration: InputDecoration(
                 isCollapsed: true,
-                contentPadding:
-                    const EdgeInsets.symmetric(vertical: 12.0),
+                contentPadding: const EdgeInsets.symmetric(vertical: 12.0),
                 border: InputBorder.none,
                 hintText: 'Buscar por ID da cobrança',
                 hintStyle: theme.bodyMedium.override(
@@ -480,7 +550,10 @@ class _SearchBarState extends State<_SearchBar> {
 }
 
 class _ChargesList extends StatelessWidget {
-  const _ChargesList({required this.data, required this.isWide, required this.onPaymentReturn});
+  const _ChargesList(
+      {required this.data,
+      required this.isWide,
+      required this.onPaymentReturn});
   final List<dynamic> data;
   final bool isWide;
   final Future<void> Function() onPaymentReturn;
@@ -510,7 +583,8 @@ class _ChargesList extends StatelessWidget {
             final item = data[i];
             return Padding(
               padding: EdgeInsets.only(top: i == 0 ? 0.0 : 4.0),
-              child: _ChargeRow(item: item, isWide: isWide, onPaymentReturn: onPaymentReturn),
+              child: _ChargeRow(
+                  item: item, isWide: isWide, onPaymentReturn: onPaymentReturn),
             );
           }),
         ],
@@ -565,7 +639,10 @@ class _TableHeader extends StatelessWidget {
 }
 
 class _ChargeRow extends StatefulWidget {
-  const _ChargeRow({required this.item, required this.isWide, required this.onPaymentReturn});
+  const _ChargeRow(
+      {required this.item,
+      required this.isWide,
+      required this.onPaymentReturn});
   final dynamic item;
   final bool isWide;
   final Future<void> Function() onPaymentReturn;
@@ -582,7 +659,8 @@ class _ChargeRowState extends State<_ChargeRow> {
       currentUserUid.isNotEmpty &&
       getJsonField(widget.item, r'$.user_id')?.toString() == currentUserUid &&
       (getJsonField(widget.item, r'$.id')?.toString().isNotEmpty ?? false) &&
-      canPayPendingCharge(_statusRaw(), getJsonField(widget.item, r'$.status_plat')?.toString());
+      canPayPendingCharge(_statusRaw(),
+          getJsonField(widget.item, r'$.status_plat')?.toString());
 
   Future<void> _pay() async {
     if (_openingPayment || !_canPay) return;
@@ -656,9 +734,8 @@ class _ChargeRowState extends State<_ChargeRow> {
   @override
   Widget build(BuildContext context) {
     final theme = FlutterFlowTheme.of(context);
-    final bg = _hovered
-        ? theme.alternate.withOpacity(0.4)
-        : theme.secondaryBackground;
+    final bg =
+        _hovered ? theme.alternate.withOpacity(0.4) : theme.secondaryBackground;
 
     final statusBadge = _StatusBadge(statusRaw: _statusRaw());
 
@@ -762,15 +839,24 @@ class _ChargeRowState extends State<_ChargeRow> {
           width: 208.0,
           child: Align(
             alignment: Alignment.centerRight,
-            child: Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 8, children: [
-              if (_canPay) _PrimaryButton(label: 'Pagar', icon: Icons.arrow_forward_rounded, compact: true, onTap: _pay),
-              _PrimaryButton(
-              label: 'Visualizar',
-              icon: Icons.visibility_outlined,
-              compact: true,
-              onTap: _open,
-            ),
-            ]),
+            child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (_canPay)
+                    _PrimaryButton(
+                        label: 'Pagar',
+                        icon: Icons.arrow_forward_rounded,
+                        compact: true,
+                        onTap: _pay),
+                  _PrimaryButton(
+                    label: 'Visualizar',
+                    icon: Icons.visibility_outlined,
+                    compact: true,
+                    onTap: _open,
+                  ),
+                ]),
           ),
         ),
       ],
@@ -846,7 +932,13 @@ class _ChargeRowState extends State<_ChargeRow> {
         ),
         const SizedBox(height: 12.0),
         if (_canPay) ...[
-          SizedBox(width: double.infinity, child: _PrimaryButton(label: 'Pagar cobrança', icon: Icons.arrow_forward_rounded, onTap: _pay, block: true)),
+          SizedBox(
+              width: double.infinity,
+              child: _PrimaryButton(
+                  label: 'Pagar cobrança',
+                  icon: Icons.arrow_forward_rounded,
+                  onTap: _pay,
+                  block: true)),
           const SizedBox(height: 8),
         ],
         SizedBox(
@@ -1016,9 +1108,8 @@ class _PageNavState extends State<_PageNav> {
     final color = widget.enabled ? theme.info : theme.secondaryText;
 
     return MouseRegion(
-      cursor: widget.enabled
-          ? SystemMouseCursors.click
-          : SystemMouseCursors.basic,
+      cursor:
+          widget.enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
@@ -1071,8 +1162,7 @@ class _PrimaryButtonState extends State<_PrimaryButton> {
     final fg = theme.info;
 
     final content = Row(
-      mainAxisSize:
-          widget.block ? MainAxisSize.max : MainAxisSize.min,
+      mainAxisSize: widget.block ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Icon(widget.icon, size: 16.0, color: fg),
@@ -1196,8 +1286,7 @@ class _EmptyState extends StatelessWidget {
         borderRadius: BorderRadius.circular(16.0),
         border: Border.all(color: theme.alternate),
       ),
-      padding:
-          const EdgeInsets.symmetric(horizontal: 24.0, vertical: 56.0),
+      padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 56.0),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1300,13 +1389,11 @@ class _ErrorState extends StatelessWidget {
         borderRadius: BorderRadius.circular(16.0),
         border: Border.all(color: theme.alternate),
       ),
-      padding:
-          const EdgeInsets.symmetric(horizontal: 24.0, vertical: 56.0),
+      padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 56.0),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.error_outline_rounded,
-              size: 48.0, color: theme.error),
+          Icon(Icons.error_outline_rounded, size: 48.0, color: theme.error),
           const SizedBox(height: 12.0),
           Text(
             'Não foi possível carregar suas cobranças',
