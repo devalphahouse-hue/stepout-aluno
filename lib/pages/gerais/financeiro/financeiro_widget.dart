@@ -43,7 +43,7 @@ class _FinanceiroWidgetState extends State<FinanceiroWidget> {
           pPerPage: size,
           token: currentJwtToken,
         );
-    if (_statusFilter == 'Todos') return page(_currentPage, _perPage);
+    dynamic originalTotal;
     final rows = <dynamic>[];
     ApiCallResponse? last;
     var number = 1;
@@ -53,11 +53,12 @@ class _FinanceiroWidgetState extends State<FinanceiroWidget> {
       if (!last.succeeded || last.jsonBody is! Map)
         throw StateError('Não foi possível carregar as cobranças.');
       final body = last.jsonBody as Map;
+      if (number == 1) originalTotal = body['totalValor'];
       rows.addAll((body['data'] as List?) ?? []);
       pages = (body['totalPages'] as num?)?.toInt() ?? 1;
       number++;
     } while (number <= pages);
-    final filtered = rows.where((row) {
+    String statusOf(dynamic row) {
       final platform = (row['status_plat'] ?? '').toString().toUpperCase();
       final label =
           functions.cobrancaStatusLabel(row['status_cobranca']?.toString());
@@ -65,21 +66,39 @@ class _FinanceiroWidgetState extends State<FinanceiroWidget> {
           ['CANCELADA', 'CANCELADO', 'CANCELLED'].contains(platform) ||
               label == 'Cancelada';
       final paid = !cancelled && label == 'Paga';
-      return _statusFilter == 'Cancelados'
-          ? cancelled
-          : _statusFilter == 'Pagos'
-              ? paid
-              : !cancelled && !paid;
-    }).toList();
+      return cancelled
+          ? 'Cancelados'
+          : paid
+              ? 'Pagos'
+              : 'Pendentes';
+    }
+
+    final counts = <String, int>{
+      'Todos': rows.length,
+      'Pendentes': 0,
+      'Pagos': 0,
+      'Cancelados': 0
+    };
+    for (final row in rows) {
+      final status = statusOf(row);
+      counts[status] = counts[status]! + 1;
+    }
+    final filtered = rows
+        .where(
+            (row) => _statusFilter == 'Todos' || statusOf(row) == _statusFilter)
+        .toList();
     final start = ((_currentPage - 1) * _perPage).clamp(0, filtered.length);
     return ApiCallResponse({
       'data': filtered.skip(start).take(_perPage).toList(),
       'total': filtered.length,
+      'statusCounts': counts,
       'totalPages': (filtered.length / _perPage).ceil(),
-      'totalValor': filtered.fold<double>(
-          0,
-          (sum, row) =>
-              sum + (num.tryParse('${row['valor']}')?.toDouble() ?? 0)),
+      'totalValor': _statusFilter == 'Todos'
+          ? originalTotal
+          : filtered.fold<double>(
+              0,
+              (sum, row) =>
+                  sum + (num.tryParse('${row['valor']}')?.toDouble() ?? 0)),
     }, last.headers, last.statusCode);
   }
 
@@ -226,6 +245,15 @@ class _FinanceiroWidgetState extends State<FinanceiroWidget> {
                                 onClear: _clearSearch,
                               ),
                               const SizedBox(height: 20.0),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.only(bottom: 8, left: 2),
+                                child: Text('Histórico de cobranças',
+                                    style: theme.labelMedium.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 12.5,
+                                        color: theme.primaryText)),
+                              ),
                               Wrap(
                                   spacing: 8,
                                   runSpacing: 8,
@@ -236,7 +264,8 @@ class _FinanceiroWidgetState extends State<FinanceiroWidget> {
                                     'Cancelados'
                                   ]
                                       .map((filter) => ChoiceChip(
-                                            label: Text(filter),
+                                            label: Text(
+                                                '$filter (${(body is Map ? (body["statusCounts"] as Map)[filter] : null) ?? 0})'),
                                             selected: _statusFilter == filter,
                                             selectedColor: theme.primary
                                                 .withValues(alpha: 0.12),
